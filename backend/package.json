@@ -2,15 +2,18 @@
   "name": "backend",
   "version": "1.0.0",
   "description": "",
-  "main": "server.js",
+  "main": "dist/server.js",
   "scripts": {
-    "server": "nodemon src/server.js",
-    "start": "node src/server.js",
+    "server": "tsx watch src/server.ts",
+    "dev": "npm run server",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "start": "node dist/server.js",
     "docker:up": "docker compose up -d",
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs -f mongo",
     "docker:reset": "docker compose down -v",
-    "dev:docker": "docker compose up -d && nodemon server.js"
+    "dev:docker": "docker compose up -d && npm run server"
   },
   "keywords": [],
   "author": "",
@@ -30,6 +33,15 @@
     "validator": "^13.15.15"
   },
   "devDependencies": {
-    "nodemon": "^3.1.10"
+    "@types/bcrypt": "^6.0.0",
+    "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^22.20.7",
+    "@types/validator": "^13.15.11",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3"
   }
 }

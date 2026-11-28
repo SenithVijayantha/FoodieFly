@@ -1,34 +1,41 @@
-import orderModel from "../models/orderModel.js";
+import type { Handler } from "../types/http.js";
+import { requiredEnv } from "../config/env.js";
+import orderModel, { type Order } from "../models/orderModel.js";
 import userModel from "../models/userModel.js";
 import Stripe from "stripe";
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+const stripe = new Stripe(requiredEnv("STRIPE_SECRET_KEY"));
 
 // place an order
-export const placeOrder = async (req, res) => {
+export const placeOrder: Handler<
+  Pick<Order, "items" | "amount" | "address">,
+  { success: true; session_url: string | null }
+> = async (req, res) => {
   const frontend_url = process.env.FRONTEND_URL;
 
   try {
     const newOrder = new orderModel({
-      userId: req.user.userId,
+      userId: req.user?.userId,
       items: req.body.items,
       amount: req.body.amount,
       address: req.body.address,
     });
 
     await newOrder.save();
-    await userModel.findByIdAndUpdate(req.user.userId, { cartData: {} });
+    await userModel.findByIdAndUpdate(req.user?.userId, { cartData: {} });
 
-    const line_items = req.body.items.map((item) => ({
-      price_data: {
-        currency: "usd",
-        product_data: {
-          name: item.name,
+    const line_items = req.body.items.map<Stripe.Checkout.SessionCreateParams.LineItem>(
+      (item) => ({
+        price_data: {
+          currency: "usd",
+          product_data: {
+            name: item.name,
+          },
+          unit_amount: item.price * 100,
         },
-        unit_amount: item.price * 100,
-      },
-      quantity: item.quantity,
-    }));
+        quantity: item.quantity,
+      }),
+    );
 
     line_items.push({
       price_data: {
@@ -58,7 +65,7 @@ export const placeOrder = async (req, res) => {
 };
 
 // verify success of order
-export const verifyOrder = async (req, res) => {
+export const verifyOrder: Handler<{ orderId: string; success: string }> = async (req, res) => {
   const { orderId, success } = req.body;
   try {
     if (success == "true") {
@@ -75,9 +82,11 @@ export const verifyOrder = async (req, res) => {
 };
 
 // display orders on user's frontend
-export const userOrders = async (req, res) => {
+type OrderListHandler = Handler<unknown, { success: true; data: Order[] }>;
+
+export const userOrders: OrderListHandler = async (req, res) => {
   try {
-    const orders = await orderModel.find({ userId: req.user.userId });
+    const orders = await orderModel.find({ userId: req.user?.userId });
     res.status(200).json({ success: true, data: orders });
   } catch (error) {
     console.log(error);
@@ -89,7 +98,7 @@ export const userOrders = async (req, res) => {
 };
 
 // List all orders for admin panel
-export const listAllOrders = async (req, res) => {
+export const listAllOrders: OrderListHandler = async (req, res) => {
   try {
     const orders = await orderModel.find({});
     res.json({ success: true, data: orders });
@@ -100,7 +109,7 @@ export const listAllOrders = async (req, res) => {
 };
 
 // Update order status
-export const updateOrderStatus = async (req, res) => {
+export const updateOrderStatus: Handler<{ orderId: string; status: string }> = async (req, res) => {
   try {
     await orderModel.findByIdAndUpdate(req.body.orderId, {
       status: req.body.status,

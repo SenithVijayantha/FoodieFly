@@ -1,9 +1,12 @@
-import userModel from "../models/userModel.js";
+import type { Handler } from "../types/http.js";
+import userModel, { type User } from "../models/userModel.js";
+
+type CartItemBody = { itemId?: string };
 
 // add items to user cart
-export const addToCart = async (req, res) => {
+export const addToCart: Handler<CartItemBody> = async (req, res) => {
   try {
-    const { userId } = req.user;
+    const userId = req.user?.userId;
     const { itemId } = req.body;
 
     // console.log(itemId);
@@ -19,6 +22,7 @@ export const addToCart = async (req, res) => {
     }
 
     const userData = await userModel.findById(userId);
+    if (!userData) throw new Error("User not found");
     const cartData = userData.cartData || {};
 
     // console.log("Adding item:", itemId);
@@ -42,9 +46,9 @@ export const addToCart = async (req, res) => {
 };
 
 // remove items from user cart
-export const removeFromCart = async (req, res) => {
+export const removeFromCart: Handler<CartItemBody> = async (req, res) => {
   try {
-    const { userId } = req.user;
+    const userId = req.user?.userId;
     const { itemId } = req.body;
 
     if (!userId) {
@@ -58,6 +62,7 @@ export const removeFromCart = async (req, res) => {
     }
 
     const userData = await userModel.findById(userId);
+    if (!userData) throw new Error("User not found");
     const cartData = userData.cartData || {};
 
     if (cartData[itemId] === undefined) {
@@ -85,9 +90,9 @@ export const removeFromCart = async (req, res) => {
 };
 
 // fetch user cart data
-export const getAllCartItems = async (req, res) => {
+export const getAllCartItems: Handler<unknown, { success: true; data: User["cartData"] }> = async (req, res) => {
   try {
-    const { userId } = req.user;
+    const userId = req.user?.userId;
 
     if (!userId) {
       return res
@@ -96,6 +101,7 @@ export const getAllCartItems = async (req, res) => {
     }
 
     const userData = await userModel.findById(userId);
+    if (!userData) throw new Error("User not found");
     const cartData = userData.cartData || {};
 
     return res.status(200).json({ success: true, data: cartData });

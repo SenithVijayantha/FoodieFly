@@ -18,7 +18,7 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(
   cors({
-    origin: [process.env.FRONTEND_URL, process.env.ADMIN_URL],
+    origin: [process.env.FRONTEND_URL, process.env.ADMIN_URL].filter((url) => url !== undefined),
     credentials: true,
   })
 );
@@ -45,7 +45,7 @@ const startServer = async () => {
       console.log(`Server started on port: ${port}`);
     });
   } catch (error) {
-    console.error("Failed to start server:", error.message);
+    console.error("Failed to start server:", error instanceof Error ? error.message : error);
     process.exit(1); // Exit if DB connection fails
   }
 };

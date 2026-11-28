@@ -2,8 +2,8 @@ import mongoose from "mongoose";
 
 export interface OrderItem {
   name: string;
-  price: number;
-  quantity: number;
+  price: number | string;
+  quantity: number | string;
 }
 
 export interface Order {
@@ -15,6 +15,8 @@ export interface Order {
   date: Date;
   payment: boolean;
 }
+
+export type CheckoutInput = Pick<Order, "items" | "amount" | "address">;
 
 const orderSchema = new mongoose.Schema<Order>({
   userId: { type: String, required: true },

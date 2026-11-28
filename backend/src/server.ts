@@ -1,53 +1,38 @@
-import express from "express";
 import "dotenv/config";
-import http from "node:http";
-import cors from "cors";
-import cookieParser from "cookie-parser";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { app } from "./app.js";
+import { connectDatabase, disconnectDatabase } from "./config/database.js";
+import { requiredEnv } from "./config/env.js";
 
-import { connectDB } from "./config/db.js";
-import foodRouter from "./routes/foodRoutes.js";
-import userRouter from "./routes/userRoutes.js";
-import cartRouter from "./routes/cartRoutes.js";
-import orderRouter from "./routes/orderRoutes.js";
+async function startServer() {
+  requiredEnv("STRIPE_SECRET_KEY");
+  await connectDatabase();
+  const server = createServer(app);
+  const port = process.env.PORT || 5000;
+  server.listen(port);
+  await once(server, "listening");
+  console.log(`Server started on port: ${port}`);
 
-const app = express();
-const port = process.env.PORT || 5000;
-
-// middleware
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-app.use(
-  cors({
-    origin: [process.env.FRONTEND_URL, process.env.ADMIN_URL].filter((url) => url !== undefined),
-    credentials: true,
-  })
-);
-app.use(cookieParser());
-
-// routes
-app.get("/api/status", (req, res) => {
-  res.send("Server is listening");
-});
-
-// endpoints
-app.use("/api/food", foodRouter);
-app.use("/api/user", userRouter);
-app.use("/api/cart", cartRouter);
-app.use("/api/order", orderRouter);
-app.use("/images", express.static("uploads"));
-
-const server = http.createServer(app);
-
-const startServer = async () => {
-  try {
-    await connectDB();
-    server.listen(port, () => {
-      console.log(`Server started on port: ${port}`);
+  let closing = false;
+  function shutdown() {
+    if (closing) return;
+    closing = true;
+    server.close(async () => {
+      try {
+        await disconnectDatabase();
+      } catch (error) {
+        console.error("Failed to disconnect database", error);
+        process.exitCode = 1;
+      }
     });
-  } catch (error) {
-    console.error("Failed to start server:", error instanceof Error ? error.message : error);
-    process.exit(1); // Exit if DB connection fails
   }
-};
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
+}
 
-startServer();
+startServer().catch(async (error: unknown) => {
+  process.exitCode = 1;
+  console.error("Failed to start server", error);
+  await disconnectDatabase();
+});

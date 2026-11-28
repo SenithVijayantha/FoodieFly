@@ -4,8 +4,13 @@
   "description": "",
   "main": "server.js",
   "scripts": {
-    "server": "nodemon server.js",
-    "start": "node server.js"
+    "server": "nodemon src/server.js",
+    "start": "node src/server.js",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f mongo",
+    "docker:reset": "docker compose down -v",
+    "dev:docker": "docker compose up -d && nodemon server.js"
   },
   "keywords": [],
   "author": "",

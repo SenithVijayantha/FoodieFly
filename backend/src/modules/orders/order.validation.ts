@@ -1,7 +1,6 @@
-import validator from "validator";
 import { AppError } from "../../common/app-error.js";
-import { isRecord, stringField } from "../../common/validation.js";
-import type { CheckoutInput, OrderItem } from "./order.model.js";
+import { isPublicId, isRecord, stringField } from "../../common/validation.js";
+import type { CheckoutInput, OrderItem } from "./order.types.js";
 
 function numeric(value: unknown): value is number | string {
   return (typeof value === "number" || (typeof value === "string" && value.trim() !== ""))
@@ -27,8 +26,8 @@ export function checkout(body: unknown): CheckoutInput {
 }
 
 function orderId(value: unknown) {
-  if (typeof value !== "string" || !validator.isMongoId(value)) throw new AppError(400, "Invalid order id");
-  return value;
+  if (typeof value !== "string" || !isPublicId(value)) throw new AppError(400, "Invalid order id");
+  return value.toLowerCase();
 }
 
 export function verification(body: unknown) {

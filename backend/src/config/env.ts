@@ -1,4 +1,4 @@
-type RequiredSetting = "MONGO_URI" | "JWT_SECRET" | "STRIPE_SECRET_KEY";
+type RequiredSetting = "DATABASE_URL" | "JWT_SECRET" | "STRIPE_SECRET_KEY";
 
 declare global {
   namespace NodeJS {

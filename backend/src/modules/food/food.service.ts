@@ -1,18 +1,20 @@
 import { unlink } from "node:fs/promises";
+import { eq, getTableColumns } from "drizzle-orm";
 import { AppError } from "../../common/app-error.js";
-import FoodModel, { type Food } from "./food.model.js";
+import { db } from "../../config/database.js";
+import { foods } from "../../db/schema.js";
 
-export async function add(input: Food) {
-  await FoodModel.create(input);
+export async function add(input: typeof foods.$inferInsert) {
+  await db.insert(foods).values(input);
 }
 
 export function list() {
-  return FoodModel.find().lean().exec();
+  const { createdAt, ...fields } = getTableColumns(foods);
+  return db.select(fields).from(foods).orderBy(createdAt, foods._id);
 }
 
 export async function remove(id: string) {
-  const food = await FoodModel.findById(id);
+  const [food] = await db.delete(foods).where(eq(foods._id, id)).returning({ image: foods.image });
   if (!food) throw new AppError(404, "Food item not found");
-  void unlink(`./uploads/${food.image}`).catch(error => console.error(error));
-  await FoodModel.findByIdAndDelete(id);
+  await unlink(`./uploads/${food.image}`).catch(error => console.error(error));
 }

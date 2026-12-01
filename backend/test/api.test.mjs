@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import mongoose from "mongoose";
+import pg from "pg";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
 import Stripe from "stripe";
-import { app } from "../dist/app.js";
+const adminUrl = process.env.TEST_DATABASE_URL;
+const databaseName = "foodiefly_test_" + randomUUID().replaceAll("-", "");
+if (adminUrl) {
+  const url = new URL(adminUrl);
+  url.pathname = "/" + databaseName;
+  process.env.DATABASE_URL = url.href;
+}
+const { app } = await import("../dist/app.js");
+const { db, pool, connectDatabase } = await import("../dist/config/database.js");
 
 async function client(t) {
   const server = app.listen(0, "127.0.0.1");
@@ -39,11 +53,46 @@ test("status, protected routes, validation and API errors", async t => {
   }
 });
 
-test("user, food, cart and order contracts with MongoDB", { skip: !process.env.TEST_MONGO_URI }, async t => {
-  const dbName = "foodiefly_test_" + randomUUID().replaceAll("-", "");
-  await mongoose.connect(process.env.TEST_MONGO_URI, { dbName, serverSelectionTimeoutMS: 5000 });
+test("user, food, cart and order contracts with PostgreSQL", { skip: !adminUrl }, async t => {
+  const admin = new pg.Client({ connectionString: adminUrl });
+  await admin.connect();
+  await admin.query("CREATE DATABASE " + databaseName);
   t.after(async () => {
-    try { await mongoose.connection.dropDatabase(); } finally { await mongoose.disconnect(); }
+    try {
+      if (!pool.ended) await pool.end();
+      await admin.query("DROP DATABASE " + databaseName);
+    } finally { await admin.end(); }
+  });
+  await connectDatabase();
+  await migrate(db, { migrationsFolder: "./drizzle" });
+  await t.test("legacy exports preserve IDs and snapshot fields and rerun safely", async t => {
+    const directory = await mkdtemp(join(tmpdir(), "foodiefly-export-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const uid = "507f1f77bcf86cd799439011";
+    const fid = "507f1f77bcf86cd799439012";
+    const oid = "507f1f77bcf86cd799439013";
+    const write = (collection, rows) => writeFile(join(directory, collection + ".json"), JSON.stringify(rows));
+    const user = { _id: { $oid: uid }, name: "Test", email: "legacy@example.com", password: "archived-hash",
+      cartData: { [fid]: 3 } };
+    await write("users", [user]);
+    await write("foods", [{ _id: { $oid: fid }, name: "Dish", image: "dish.png", category: "Main",
+      description: "Test", price: 5 }]);
+    const item = { _id: fid, name: "Old dish", price: "4.50", quantity: "2", extra: true };
+    await write("orders", [{ _id: { $oid: oid }, userId: uid, items: [item], address: { city: "Colombo" },
+      date: { $date: "2020-01-01T00:00:00Z" }, amount: 11, payment: true, status: "Delivered" }]);
+    const runImport = () => promisify(execFile)(process.execPath, ["scripts/import-mongo.mjs", directory]);
+    await runImport();
+    await runImport();
+    const { list } = await import("../dist/modules/orders/order.service.js");
+    const [saved] = await list(uid);
+    assert.equal(saved._id, oid);
+    assert.deepEqual(saved.items, [item]);
+    assert.equal((await pool.query("SELECT password_hash FROM users WHERE id=$1", [uid])).rows[0].password_hash, user.password);
+    await write("users", [{ ...user, name: "Conflict" }]);
+    await assert.rejects(runImport(), error => error.stderr.includes("conflicting row"));
+    assert.equal((await pool.query("SELECT name FROM users WHERE id=$1", [uid])).rows[0].name, user.name);
+    // This database was created exclusively for this test. Clear the fixture for the HTTP flows.
+    await pool.query("TRUNCATE order_items, orders, cart_items, foods, users");
   });
   process.env.JWT_SECRET = randomUUID();
   process.env.STRIPE_SECRET_KEY = "sk_test_local";
@@ -86,10 +135,19 @@ test("user, food, cart and order contracts with MongoDB", { skip: !process.env.T
   await api("POST", "cart/remove", item);
   assert.deepEqual((await (await api("GET", "cart/get")).json()).data, { [item.itemId]: 1 });
 
+  await Promise.all(Array.from({ length: 8 }, () => api("POST", "cart/add", item, 201)));
+  assert.deepEqual((await (await api("GET", "cart/get")).json()).data, { [item.itemId]: 9 });
+  await api("POST", "cart/add", { itemId: randomUUID() }, 404);
+
   const sessions = Object.getPrototypeOf(new Stripe("sk_test_local").checkout.sessions);
   const createSession = t.mock.method(sessions, "create", async () => ({ url: "https://example.test/checkout" }));
   const order = { items: [{ ...food, quantity: 1 }], amount: 6.5, address: { city: "Colombo" } };
   await api("POST", "order/place", { ...order, items: [{}] }, 400);
+  await api("POST", "order/place", { ...order, items: [{ ...food, price: 1.005, quantity: 1 }] }, 400);
+  createSession.mock.mockImplementationOnce(async () => { throw new Error("Stripe unavailable"); });
+  await api("POST", "order/place", order, 500);
+  assert.deepEqual((await (await api("POST", "order/myorders")).json()).data, []);
+  assert.deepEqual((await (await api("GET", "cart/get")).json()).data, { [item.itemId]: 9 });
   const placed = await api("POST", "order/place", order);
   assert.deepEqual(await placed.json(), { success: true, session_url: "https://example.test/checkout" });
   const [saved] = (await (await api("POST", "order/myorders")).json()).data;
@@ -97,12 +155,19 @@ test("user, food, cart and order contracts with MongoDB", { skip: !process.env.T
   assert.equal(saved.status, "processing");
   assert.equal(saved.payment, false);
   const orderId = saved._id;
-  const [session] = createSession.mock.calls[0].arguments;
+  const [session] = createSession.mock.calls[1].arguments;
   assert.deepEqual(session.line_items.map(i => [i.price_data.product_data.name, i.price_data.unit_amount, i.quantity]),
     [["Rice", 450, 1], ["Delivery Charges", 200, 1]]);
   assert.equal(session.success_url, `http://localhost:5173/verify?success=true&orderId=${orderId}`);
   assert.equal(session.cancel_url, `http://localhost:5173/verify?success=false&orderId=${orderId}`);
   assert.deepEqual((await (await api("GET", "cart/get")).json()).data, {});
+  const ownerCookie = cookie;
+  const other = await api("POST", "user/signup", { ...registration, email: "other@example.com" }, 201);
+  cookie = other.headers.get("set-cookie").split(";")[0];
+  assert.deepEqual((await (await api("POST", "order/myorders")).json()).data, []);
+  await api("POST", "order/verify", { orderId, success: "false" });
+  cookie = ownerCookie;
+  assert.equal((await (await api("POST", "order/myorders")).json()).data.length, 1);
   await api("POST", "order/update-status", { orderId, status: "Shipped" });
   await api("POST", "order/verify", { orderId, success: "true" });
   const [paid] = (await (await api("GET", "order/list")).json()).data;
@@ -127,8 +192,7 @@ test("user, food, cart and order contracts with MongoDB", { skip: !process.env.T
   assert.match(logout.headers.get("set-cookie"), /Expires=Thu, 01 Jan 1970/);
 
   // Existing admin and verification clients consume these legacy error envelopes.
-  t.mock.method(mongoose.model("order"), "find", () => { throw new Error("private database detail"); });
-  t.mock.method(mongoose.model("order"), "findByIdAndUpdate", () => { throw new Error("private database detail"); });
+  await pool.end();
   t.mock.method(console, "error", () => {});
   assert.deepEqual(await (await api("GET", "order/list")).json(), { success: false, message: "Error while fetching order list" });
   assert.deepEqual(await (await api("POST", "order/verify", { orderId, success: "true" })).json(),

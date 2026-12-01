@@ -10,8 +10,8 @@ export const place = validated(checkout, async (input, req, res: Response<{ succ
   res.json({ success: true, session_url: url });
 });
 
-export const verify = validated(verification, async ({ id, paid }, _req, res: MessageResponse) => {
-  await orders.verify(id, paid);
+export const verify = validated(verification, async ({ id, paid }, req, res: MessageResponse) => {
+  await orders.verify(currentUserId(req), id, paid);
   res.json({ success: paid, message: paid ? "Paid" : "Not paid" });
 });
 

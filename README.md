@@ -30,9 +30,9 @@ FoodieFly is a full-stack food ordering application. Customers browse a menu, ma
 | --- | --- |
 | Customer and admin interfaces | React 19, React Router, TypeScript, Vite, Tailwind CSS 4, shadcn/ui components, Axios |
 | API | Node.js, Express 5, TypeScript with native ESM, Multer for multipart uploads |
-| Database | MongoDB and Mongoose |
+| Database | PostgreSQL 16, Drizzle ORM and node-postgres |
 | Authentication and security | JWT in an HTTP-only cookie, bcrypt password hashing, credentialed CORS, validator.js and request parsers |
-| Infrastructure | Docker Compose for local MongoDB, with named volumes for database persistence |
+| Infrastructure | Docker Compose for PostgreSQL and Adminer, with a named PostgreSQL volume |
 | External integration | Stripe Checkout via the Stripe Node SDK |
 | Development and testing | npm lockfiles, concurrently, tsx, TypeScript compiler, ESLint, Node.js test runner |
 
@@ -42,16 +42,16 @@ FoodieFly is a full-stack food ordering application. Customers browse a menu, ma
 flowchart LR
     Customer["Customer app"] -->|"Menu, session, cart, orders"| API["Express API"]
     Admin["Admin app"] -->|"Products and order status"| API
-    API -->|"Mongoose"| DB[("MongoDB")]
+    API -->|"Drizzle ORM"| DB[("PostgreSQL 16")]
     API -->|"Product images"| Uploads[("Local uploads directory")]
     API -->|"Create Checkout session"| Stripe["Stripe Checkout"]
     Customer -->|"Open hosted session"| Stripe
     Stripe -->|"Redirect to /verify"| Customer
 ```
 
-Within the API, routes apply authentication and validation before controllers call feature services. Controllers handle HTTP responses, services coordinate business operations, and Mongoose models define persistence. Shared middleware formats API errors. The Express app lives in `app.ts`; `server.ts` connects to MongoDB before opening the HTTP listener and closes it during shutdown.
+Within the API, routes apply authentication and validation before controllers call feature services. Controllers handle HTTP responses, services coordinate business operations, and Drizzle tables and migrations define persistence. Shared middleware formats API errors. The Express app lives in `app.ts`; `server.ts` connects to PostgreSQL before opening the HTTP listener and closes it during shutdown.
 
-Checkout saves the order and clears the cart before creating the Stripe session. The browser forwards the return parameters from `/verify` to the API, which marks the order paid or deletes it after cancellation.
+Checkout locks the customer’s cart, writes the order and its items, and clears the cart in a transaction. A Stripe session creation failure rolls back those writes. Stripe runs outside PostgreSQL, so a successful session can outlive a failed database commit. The browser forwards the return parameters from `/verify` to the API, which marks the order paid or deletes it after cancellation.
 
 ## Project structure
 
@@ -69,14 +69,14 @@ FoodieFly/
 │   │   ├── common/            Shared errors, HTTP types, and validation helpers
 │   │   ├── middleware/        Authentication, validation, and error handling
 │   │   └── modules/           Users, cart, food, and orders
-│   ├── test/                  HTTP and MongoDB integration tests
-│   └── docker-compose.yml     Local MongoDB service
+│   ├── test/                  HTTP and PostgreSQL integration tests
+│   └── docker-compose.yml     Local PostgreSQL and Adminer services
 └── package.json               Root development launcher
 ```
 
 ## Getting started
 
-You need Git, npm, Node.js 22.12 or later in the 22.x line (or a newer compatible release), a MongoDB instance, and a Stripe test-mode secret key. Docker with the Compose plugin can provide MongoDB locally. The commands below use a POSIX shell.
+You need Git, npm, Node.js 22.12 or later in the 22.x line (or a newer compatible release), PostgreSQL 16, and a Stripe test-mode secret key. Docker with the Compose plugin can provide PostgreSQL locally. The commands below use a POSIX shell.
 
 1. Clone the repository and install each package from its lockfile.
 
@@ -99,13 +99,16 @@ You need Git, npm, Node.js 22.12 or later in the 22.x line (or a newer compatibl
 
    Set the values from the table below. To generate a local JWT signing secret, run `node -p "require('node:crypto').randomBytes(32).toString('hex')"` and put the result in `backend/.env`. Use your own Stripe test-mode secret key.
 
-3. Start local MongoDB, or point `MONGO_URI` at an existing instance.
+3. Start PostgreSQL and Adminer, then apply the versioned SQL migration.
 
    ```bash
-   npm --prefix backend run docker:up
+   cd backend
+   docker compose up -d --wait
+   npm run db:migrate
+   cd ..
    ```
 
-   Compose binds MongoDB to `127.0.0.1:27017`. The app uses Mongoose models to initialize storage and ships without a migration or seed command. Add the first menu item from the admin UI.
+   Open Adminer at `http://localhost:8080`. Select PostgreSQL, enter server `postgres` (the Compose service name), and use the database, user and password from the environment template. Both services bind to loopback. Create the first menu item through the admin UI or import an existing catalog as described below.
 
 4. Start each app in its own terminal from the repository root. These commands fix both browser ports so they match the CORS configuration.
 
@@ -129,7 +132,9 @@ Use exact browser origins, including the scheme and port, for the two CORS setti
 
 | Variable | Description | Required | Example |
 | --- | --- | --- | --- |
-| `MONGO_URI` | Backend MongoDB connection string, including the application database. | Yes | `mongodb://127.0.0.1:27017/foodiefly` |
+| `DATABASE_URL` | Backend and Drizzle PostgreSQL connection URL. | Yes | `postgresql://ecommerce:development_password@localhost:5432/ecommerce` |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Local Compose initialization settings. Match these in the URL. | Local defaults supplied | `ecommerce`, `development_password`, `ecommerce` |
+| `POSTGRES_PORT`, `ADMINER_PORT` | Host ports. Match the database host port in the URL. | No | `5432`, `8080` |
 | `PORT` | Backend HTTP port. Defaults to `5000`. | No | `5000` |
 | `JWT_SECRET` | Backend key for signing and verifying session cookies. | For account and protected routes | `<generated-signing-secret>` |
 | `NODE_ENV` | The backend uses `production` to set `Secure` and `SameSite=None` on session cookies. Other values use `SameSite=Lax`. | For production cookie settings | `development` |
@@ -137,7 +142,7 @@ Use exact browser origins, including the scheme and port, for the two CORS setti
 | `ADMIN_URL` | Admin app origin allowed by CORS. | For the admin app | `http://localhost:5174` |
 | `STRIPE_SECRET_KEY` | Server-side Stripe key. The API requires a value at startup. | Yes | `<stripe-test-secret-key>` |
 | `VITE_BACKEND_URL` | API origin. Set it in both `frontend/.env` and `admin/.env`. | For both browser apps | `http://localhost:5000` |
-| `TEST_MONGO_URI` | MongoDB URI supplied to the backend test process. | For MongoDB integration tests | `mongodb://127.0.0.1:27017` |
+| `TEST_DATABASE_URL` | PostgreSQL connection for integration tests, with permission to create databases. | For integration tests | Same as local `DATABASE_URL` |
 
 Keep signing and Stripe keys on the server. Vite embeds `VITE_*` values in client bundles.
 
@@ -161,7 +166,7 @@ The examples use `http://localhost:5000`. Send JSON for body fields unless the t
 | --- | --- | --- | --- |
 | GET | `/api/food/list` | Public | Returns menu items in `data`. |
 | POST | `/api/food/add` | Public | Multipart fields `name`, `description`, `price`, `category`, and one `image` file. Accepts lowercase `.jpg`, `.jpeg`, and `.png` extensions, up to 5 MiB. Returns HTTP 201. |
-| DELETE | `/api/food/remove` | Public | Body with a MongoDB food `id`. Accepts JSON or multipart fields without files. Returns HTTP 200 on removal or 404 if absent. |
+| DELETE | `/api/food/remove` | Public | Body with a food `id`. Accepts JSON or multipart fields without files. Returns HTTP 200 on removal or 404 if absent. |
 | GET | `/images/:filename` | Public | Serves a product image by the filename returned in the food item's `image` field. |
 
 ### Cart
@@ -176,7 +181,7 @@ The examples use `http://localhost:5000`. Send JSON for body fields unless the t
 
 | Method | Path | Auth | Input and response |
 | --- | --- | --- | --- |
-| POST | `/api/order/place` | Cookie | `items`, `amount`, and `address`. Each item supplies `name`, `price`, and positive integer `quantity`. Additional item fields are stored with the order. Supply delivery details as string-valued fields in `address`. Returns `session_url` for Stripe Checkout. |
+| POST | `/api/order/place` | Cookie | `items`, `amount`, and `address`. Each item supplies `name`, a nonnegative USD `price` in whole cents (for example, 4.50 dollars), and positive integer `quantity`. Sub-cent prices return 400. Additional item fields are stored with the order. Supply delivery details as string-valued fields in `address`. Returns `session_url` for Stripe Checkout. |
 | POST | `/api/order/verify` | Cookie | `orderId` and `success` as the string `"true"` or `"false"`. Returns `Paid` or `Not paid` in `message`, with the corresponding boolean `success`. |
 | POST | `/api/order/myorders` | Cookie | No body. Returns the signed-in customer's orders in `data`. |
 | GET | `/api/order/list` | Public | Returns all orders in `data`. |
@@ -206,13 +211,32 @@ Common client errors include 400 for invalid input, 409 for an existing account,
 
 ## Database
 
-| Collection | Main fields and relationships |
+| Table | Data and relationships |
 | --- | --- |
-| `users` | `name`, unique `email`, bcrypt password hash, and `cartData`. The cart maps food item IDs to quantities. |
-| `foods` | `name`, `description`, numeric `price`, `category`, and the uploaded image filename. The image itself lives under `backend/uploads/`. |
-| `orders` | `userId` stores the user's ID as a string. `items` and `address` are embedded in the order. Other fields include `amount`, `status`, `date`, and the boolean `payment`. New orders default to `processing` and unpaid. |
+| `users` | Unique email, bcrypt hash and name. Public user responses omit the hash. |
+| `foods` | Menu fields, decimal price and uploaded filename. Image bytes live in `backend/uploads/`. |
+| `cart_items` | One positive quantity per user and food. Deleting a food removes its cart entries. Adding a missing food returns 404. |
+| `orders` | Customer foreign key, decimal amount, timestamp with time zone, payment flag, status and flexible address snapshot. |
+| `order_items` | Ordered purchase snapshots with name, decimal price, quantity and additional submitted fields. Removing a product preserves its historical order lines. |
 
-The cart and order references are application-managed. Order items retain submitted product fields, so the order record contains its own item details.
+The original Mongoose collections embedded carts in users and items in orders. The services now use SQL upserts for cart increments, account row locks to serialize checkout and cart changes, and a relational query to return orders with all their items. The catalog has no inventory counter. Category filtering runs in the storefront. The API continues to return string `_id` fields, `__v`, numeric prices and the cart map. New records use UUIDs. Text primary keys also retain legacy ObjectIds in cookies, callbacks and imported records. Order verification now scopes updates and cancellations to the signed-in owner.
+
+After editing `backend/src/db/schema.ts`, run `npm run db:generate` from `backend`, review the SQL and commit the generated files in `drizzle/`. Run `npm run db:migrate` before starting each deployment. To inspect data with Drizzle Studio, run `npm run db:studio`.
+
+### Import existing MongoDB data
+
+Pause writes to the old application for a consistent export. Keep its database, named volumes, uploaded images and JWT signing secret until you verify the cutover. For a small catalog, export relaxed Extended JSON arrays using MongoDB Database Tools. From `backend`, point `MONGO_URI` at the original application database and use a private directory outside the repository.
+
+```bash
+export_dir="$(mktemp -d)"
+for collection in users foods orders; do
+  mongoexport --uri="$MONGO_URI" --collection="$collection" --jsonArray --out="$export_dir/$collection.json" || exit 1
+done
+npm run db:migrate
+npm run db:import -- "$export_dir"
+```
+
+Use a freshly migrated target. The importer preserves IDs, bcrypt hashes, order dates, item fields and cart relationships. It validates the three exports and compares all five target tables to the expected rows before committing. Repeating an identical import verifies the same data. Conflicting rows, dangling references or mismatched counts abort the transaction. Resolve discrepancies in an export copy and rerun. Keep the upload directory with the matching filenames. For a new installation, add dishes through the admin UI.
 
 ## Usage
 
@@ -233,13 +257,13 @@ npm --prefix frontend run lint
 npm --prefix admin run lint
 ```
 
-The backend test script compiles TypeScript, then runs Node's built-in test runner. The first group covers status, authentication requirements, validation, and error responses. To include the MongoDB group, start MongoDB and run:
+The backend test script compiles TypeScript, then runs Node's built-in test runner. The first group covers status, authentication requirements, validation, and error responses. To include PostgreSQL integration coverage, start the local database and set `TEST_DATABASE_URL` in the test environment.
 
 ```bash
-TEST_MONGO_URI=mongodb://127.0.0.1:27017 npm --prefix backend test
+TEST_DATABASE_URL=postgresql://ecommerce:development_password@localhost:5432/ecommerce npm --prefix backend test
 ```
 
-In PowerShell, set `$env:TEST_MONGO_URI = 'mongodb://127.0.0.1:27017'` before running the test command. The integration suite creates and drops a uniquely named test database, exercises the account, menu, cart, and order flows, and stubs Stripe session creation. That group is skipped when `TEST_MONGO_URI` is unset.
+In PowerShell, set `$env:TEST_DATABASE_URL` before running `npm --prefix backend test`. The suite creates, migrates and drops its own uniquely named database. It stubs Stripe and checks checkout rollback, concurrent cart increments and order ownership. Database tests skip when the test URL is unset.
 
 ## Deployment
 
@@ -252,9 +276,9 @@ npm --prefix admin run build
 npm --prefix backend start
 ```
 
-Provide backend secrets and connection settings through the runtime environment or `backend/.env`. Run the backend with `NODE_ENV=production` behind HTTPS. Serve `frontend/dist/` and `admin/dist/` on their configured origins with SPA fallbacks to each app's own `index.html`, including storefront `/verify` requests. Keep `backend/uploads/` writable and persistent across deployments. The backend serves these images, and the Compose configuration runs only MongoDB. Use `npm --prefix backend run docker:down` to stop the local database service and retain its named volumes.
+Provide backend secrets and connection settings through the runtime environment or `backend/.env`. Run the backend with `NODE_ENV=production` behind HTTPS. Serve `frontend/dist/` and `admin/dist/` on their configured origins with SPA fallbacks to each app's own `index.html`, including storefront `/verify` requests. Keep `backend/uploads/` writable and persistent across deployments. The backend serves these images, and Compose runs PostgreSQL and Adminer. Use `npm --prefix backend run docker:down` to stop the local database service and retain its named volumes.
 
-**Public deployment limitations.** The admin UI and its product and order operations lack role-based access controls. Order verification trusts the authenticated client's result and performs no Stripe webhook or session verification. Keep this implementation in a trusted development or demo environment until admin access, order ownership, and payment verification are enforced server-side.
+**Public deployment limitations.** The admin UI and its product and order operations lack role-based access controls. Order verification trusts the authenticated client's result and performs no Stripe webhook or session verification. Keep this implementation in a trusted development or demo environment until admin access and payment verification are enforced server-side.
 
 ## Contributing
 
